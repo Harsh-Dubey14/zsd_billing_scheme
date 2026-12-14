@@ -22,22 +22,81 @@ function setup(state = {}, environment = {}) {
 }
 const payload = {BillingDocument: '0090000401', Customer: '50001532', InvoiceAmount: 35935,
     Advances: [{Document: '2200000145', Amount: 20000}]};
-test('scheduled advances expose popup and persistent clearing action with posted values', () => {
-    for (const type of ['advance', 'npAdvance', 'regular']) {
-        const {controller, state, messages} = setup({'/schemeType': type, '/billingTotal': 35935,
+
+function setupTagging(rows, status = 'S', documentNumber = '2200000220') {
+    const calls = [];
+    const schemes = ['Used', 'Remaining'].map((SchemeName, index) => ({
+        SchemeName, AccountingDocument: String(2200000144 + index), SchemeType: 'WSP ADVANCE',
+        Discount1: '5%', Discount2: '7.25%'
+    }));
+    const result = setup({
+        '/schemeType': 'advance', '/clearingAvailable': true, '/clearingPayload': payload,
+        '/schemeDetails': {SelectedSchemes: schemes, SchemeCalculations: schemes.map((scheme, index) =>
+            ({...scheme, AdvanceLeftover: index * 1500}))}
+    }, {fetch: async (url, options) => {
+        calls.push({url, ...options});
+        return {ok: true, headers: {get: () => 'token'}, json: async () => ({value: rows})};
+    }});
+    result.controller.getOwnerComponent = () => ({getManifestEntry: () => '/service/'});
+    result.controller._postCustomerClearing = async () => ({Status: status, AdvanceDocument: documentNumber});
+    return {...result, calls};
+}
+const activeItem = {
+    AccountingDocument: '2200000220', AccountingDocumentItem: '2', PostingDate: '2026-12-14',
+    CompanyCode: '3000', FiscalYear: '2026', Customer: payload.Customer, IsActiveEntity: true
+};
+test('successful WSP clearing tags the new advance using the remaining scheme and returned key', async () => {
+    const {controller, calls, messages} = setupTagging([{...activeItem, IsActiveEntity: false}, activeItem]);
+    await controller._clearCustomerAccount();
+    assert.equal(calls.length, 2);
+    assert.equal(decodeURIComponent(calls[0].url), "/service/schemeTagging?$filter=AccountingDocument eq '2200000220'");
+    assert.equal(calls[1].method, 'PATCH');
+    assert.equal(calls[1].url, "/service/schemeTagging(AccountingDocument='2200000220',AccountingDocumentItem='2',PostingDate=2026-12-14,CompanyCode='3000',FiscalYear='2026',IsActiveEntity=true)");
+    assert.equal(calls[1].headers['X-CSRF-Token'], 'token');
+    assert.deepEqual(JSON.parse(calls[1].body), {SchemeName: 'Remaining'});
+    assert.equal(messages[0].kind, 'success');
+});
+test('ambiguous or missing targets warn without repeating the clearing', async () => {
+    for (const rows of [[], [activeItem, activeItem], [{...activeItem, Customer: 'other'}]]) {
+        const {controller, calls, state, messages} = setupTagging(rows);
+        await controller._clearCustomerAccount();
+        await controller._clearCustomerAccount();
+        assert.equal(state['/clearingComplete'], true);
+        assert.equal(calls.length, 1);
+        assert.equal(messages[0].kind, 'warning');
+    }
+});
+test('no tagging on warnings, missing new document, NP or exhausted advances', async () => {
+    for (const scenario of ['warning', 'missing', 'np', 'exhausted']) {
+        const {controller, calls, state} = setupTagging([activeItem], scenario === 'warning' ? 'W' : 'S',
+            scenario === 'missing' ? '' : undefined);
+        if (scenario === 'np') state['/schemeType'] = 'npAdvance';
+        if (scenario === 'exhausted') state['/schemeDetails'].SchemeCalculations[1].AdvanceLeftover = 0;
+        await controller._clearCustomerAccount();
+        assert.equal(calls.length, 0);
+    }
+});
+test('billing automatically clears eligible advance schemes', async () => {
+    for (const [type, status, step, eligible] of [
+        ['advance', 'JOB_SCHEDULED', '', true],
+        ['npAdvance', 'PROCESSING', 'JOB_SCHEDULED', true],
+        ['regular', 'JOB_SCHEDULED', '', false],
+        ['advance', 'PROCESSING', '', false],
+        ['advance', 'FAILED', 'JOB_SCHEDULED', false]
+    ]) {
+        const {controller, messages} = setup({'/schemeType': type, '/billingTotal': 35935,
             '/schemeDetails': {SelectedSchemes: [{AccountingDocument: '2200000145', AdvAmount: -20000}]}});
-        controller._showSchemeBillingResult({ProcessStatus: 'JOB_SCHEDULED', PreliminaryBillingDocument: '0090000401'});
-        assert.equal(Boolean(state['/clearingAvailable']), type !== 'regular');
-        if (type !== 'regular') {
-            assert.deepEqual(JSON.parse(JSON.stringify(state['/clearingPayload'])), payload);
-            assert.ok(messages[0].options.actions.includes('Clear Customer Account'));
-            let clicked = false;
-            controller.onClearCustomerAccount = () => {clicked = true;};
-            messages[0].options.onClose('Close');
-            assert.equal(clicked, false);
-            messages[0].options.onClose('Clear Customer Account');
-            assert.equal(clicked, true);
-        }
+        const calls = [];
+        controller._postCustomerClearing = async body => {
+            calls.push(JSON.parse(JSON.stringify(body)));
+            return {Status: 'S'};
+        };
+        await controller._showSchemeBillingResult({ProcessStatus: status, CurrentStep: step,
+            PreliminaryBillingDocument: '0090000401'});
+        assert.deepEqual(calls, eligible ? [payload] : []);
+        assert.equal(messages.length, 1);
+        assert.equal(messages[0].options.title, eligible ? 'Customer account cleared' :
+            status === 'FAILED' ? 'Billing failed' : 'Billing successful');
     }
 });
 test('clearing displays S, W and error responses with billing document; success prevents duplicate posts', async () => {
@@ -49,26 +108,26 @@ test('clearing displays S, W and error responses with billing document; success 
             assert.equal(body, payload);
             return {Status: status, Message: 'Clearing response', BillingDocument: '0090000999'};
         };
-        await controller.onClearCustomerAccount();
+        await controller._clearCustomerAccount();
         assert.equal(messages[0].kind, kind);
         assert.match(messages[0].message, /Clearing response.*\n\nBilling Document: 0090000999/);
         assert.equal(state['/clearing'], false);
         if (status === 'S') {
-            await controller.onClearCustomerAccount();
+            await controller._clearCustomerAccount();
             assert.equal(calls, 1);
             assert.equal(state['/clearingComplete'], true);
         }
     }
 });
-test('missing PBD blocks clearing and network failures leave action available', async () => {
+test('missing PBD blocks clearing and network failures release the clearing guard', async () => {
     const {controller, messages, state} = setup({'/clearingAvailable': true,
         '/clearingPayload': {...payload, BillingDocument: ''}});
     let calls = 0;
     controller._postCustomerClearing = async () => {calls++; throw Error('Unavailable');};
-    await controller.onClearCustomerAccount();
+    await controller._clearCustomerAccount();
     assert.equal(calls, 0);
     state['/clearingPayload'] = payload;
-    await controller.onClearCustomerAccount();
+    await controller._clearCustomerAccount();
     assert.match(messages.at(-1).message, /Unavailable/);
     assert.equal(state['/clearing'], false);
     assert.equal(state['/clearingAvailable'], true);
@@ -86,22 +145,7 @@ test('clearing sends only POST with the exact payload to custom HTTP endpoint', 
     assert.deepEqual(JSON.parse(calls[0].options.body), payload);
 });
 
-
-test('PROCESSING with JOB_SCHEDULED current step exposes both clearing actions', () => {
-    for (const type of ['advance', 'npAdvance']) {
-        const {controller, state, messages} = setup({'/schemeType': type, '/billingTotal': 35935,
-            '/schemeDetails': {SelectedSchemes: [{AccountingDocument: '2200000145', AdvAmount: 20000}]}});
-        controller._showSchemeBillingResult({ProcessStatus: 'PROCESSING', CurrentStep: 'JOB_SCHEDULED',
-            PreliminaryBillingDocument: 'PBD0000068', CreatePBDStatus: 'SUCCESS',
-            Discount1Status: 'SKIPPED', Discount2Status: 'SKIPPED'});
-        assert.equal(state['/clearingAvailable'], true);
-        assert.equal(state['/clearingPayload'].BillingDocument, 'PBD0000068');
-        assert.ok(messages[0].options.actions.includes('Clear Customer Account'));
-    }
-});
-
-
-test('clearing shows an immediate loader until the request settles and ignores duplicate clicks', async () => {
+test('clearing shows an immediate loader until the request settles and ignores concurrent requests', async () => {
     for (const fails of [false, true]) {
         const {controller, state, busy} = setup({'/clearingAvailable': true, '/clearingPayload': payload});
         let settle;
@@ -112,10 +156,10 @@ test('clearing shows an immediate loader until the request settles and ignores d
                 settle = () => fails ? reject(Error('Unavailable')) : resolve({Status: 'S'});
             });
         };
-        const pending = controller.onClearCustomerAccount();
+        const pending = controller._clearCustomerAccount();
         assert.deepEqual(busy, [['show', 0]]);
         assert.equal(state['/clearing'], true);
-        await controller.onClearCustomerAccount();
+        await controller._clearCustomerAccount();
         assert.equal(calls, 1);
         settle();
         await pending;

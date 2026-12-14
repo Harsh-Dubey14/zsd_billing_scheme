@@ -20,6 +20,58 @@ function setup(items, schemes) {
     return { controller, state, messages, context };
 }
 
+test("commercial rounding agrees across display, calculations and fixed-scale billing fields", async () => {
+    const { controller } = setup([], [{}]);
+    const decimal = scale => ({ $Type: "Edm.Decimal", $Scale: scale });
+    const metadata = { requestObject: async () => ({
+        Quantity: decimal(2), FinalAmount: decimal(2), FinalRate: decimal(3), OriginalRate: decimal("variable")
+    }) };
+    controller.getView = () => ({ getModel: () => ({ getMetaModel: () => metadata }) });
+    for (const [value, expected] of [[11.119, 11.12], [11.11499, 11.11], [1.005, 1.01],
+        [2.675, 2.68], [-11.125, -11.13], [9.999, 10]]) {
+        assert.equal(controller._round2(value), expected);
+        assert.equal(controller._formatAmount(value), expected.toFixed(2));
+        assert.equal(controller._formatQuantity(value, "PC"), expected.toFixed(2) + " PC");
+        const payload = await controller._prepareSchemeBillingPayload({
+            _Items: [{ Quantity: value, FinalAmount: value, FinalRate: 1.2345, OriginalRate: value }]
+        });
+        const item = payload._Items[0];
+        assert.equal(item.Quantity, expected);
+        assert.equal(item.FinalAmount, expected);
+        assert.equal(item.FinalRate, 1.235);
+        assert.equal(item.OriginalRate, value);
+    }
+    assert.equal(controller._round8(-1.000000005), -1.00000001);
+});
+
+test("WSP summary identifies partial and unused advances and clears exhausted balances", () => {
+    const { controller, state } = setup([{ rate: 125, quantityinbaseunit: 1, gstRate: 0 }],
+        ["First", "Second", "Third"].map((SchemeName, index) => ({
+            SchemeName, AccountingDocument: String(100 + index), AdvAmount: 100, Discount2: "0%"
+        })));
+    state.schemeType = "advance";
+    controller._rebuildBillingItems();
+    assert.ok(state.schemeSummaryText.endsWith(
+        "Carry Forward: 175.00  |  Remaining by scheme: Second (Doc 101): 75.00, Third (Doc 102): 100.00"
+    ), state.schemeSummaryText);
+    state.schemeType = "npAdvance";
+    assert.doesNotMatch(controller._formatSchemeSummary(state.schemeDetails), /Remaining by scheme/);
+    state.schemeType = "advance";
+    state.items[0].rate = 300;
+    controller._rebuildBillingItems();
+    assert.match(state.schemeSummaryText, /Carry Forward: 0\.00$/);
+});
+
+test("billing net amount uses base quantity and rate before discounts", () => {
+    const { controller, state } = setup([
+        { rate: 12.35, qty: 10, quantityinbaseunit: "2.5" },
+        { rate: 12.35, qty: 10, quantityinbaseunit: 0 }
+    ], [{ Discount1: "10%", AdvAmount: 100 }]);
+    controller._rebuildBillingItems();
+    assert.equal(state.billingItems[0].netAmount, 30.88);
+    assert.equal(state.billingItems[1].netAmount, 0);
+});
+
 const items = [
     { gstRate: 5, rate: 200, qty: 10, quantityinbaseunit: 10 },
     { gstRate: 5, rate: 300, qty: 5, quantityinbaseunit: 5 }

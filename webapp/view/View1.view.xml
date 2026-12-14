@@ -541,6 +541,14 @@
                             </Column>
 
                             <Column
+                                width="8rem"
+                                hAlign="End"
+                                importance="High"
+                            >
+                                <Text text="Net Amount" />
+                            </Column>
+
+                            <Column
                                 width="5rem"
                                 hAlign="End"
                                 minScreenWidth="Tablet"
@@ -635,6 +643,11 @@
                                         unit="{transactionCurrency}"
                                     />
 
+                                    <ObjectNumber
+                                        number="{path: 'netAmount', formatter: '._formatAmount'}"
+                                        unit="{transactionCurrency}"
+                                    />
+
                                     <Text
                                         text="{path: 'discount1', formatter: '._formatPercent'}"
                                     />
@@ -724,20 +737,11 @@
                 />
 
                 <Button
-                    text="Clear Customer Account"
-                    icon="sap-icon://account"
-                    type="Emphasized"
-                    visible="{/clearingAvailable}"
-                    enabled="{= !${/clearing} &amp;&amp; !${/clearingComplete} }"
-                    press=".onClearCustomerAccount"
-                />
-
-                <Button
                     text="New"
                     icon="sap-icon://add"
                     type="Emphasized"
                     visible="{/postingComplete}"
-                    enabled="{= !${/clearing} }"
+                    enabled="{= !${/posting} &amp;&amp; !${/clearing} }"
                     press=".onNewBilling"
                 />
             </OverflowToolbar>

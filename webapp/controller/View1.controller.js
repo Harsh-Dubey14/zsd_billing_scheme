@@ -23,6 +23,19 @@ sap.ui.define([
     TableColumn, Label, Text, MobileColumn, ColumnListItem,
     MobileTable) => {
     "use strict";
+    // Intl rounds decimal ties away from zero, matching the amount display.
+    const roundingFormats = new Map();
+    function roundDecimal(value, scale) {
+        if (!roundingFormats.has(scale)) {
+            roundingFormats.set(scale, new Intl.NumberFormat("en-US", {
+                useGrouping: false,
+                maximumFractionDigits: scale
+            }));
+        }
+        const rounded = Number(roundingFormats.get(scale).format(value));
+        return rounded === 0 ? 0 : rounded;
+    }
+
     return Controller.extend("com.zeel.billingscheme.billingscheme.controller.View1", {
         onInit() {
 
@@ -2176,6 +2189,17 @@ sap.ui.define([
                     oSchemeDetails.SchemeCalculations.length) {
                 sResult += "  |  Advance Used: " + this._formatAmount(oSchemeDetails.TotalAdvanceUsed) +
                     "  |  Carry Forward: " + this._formatAmount(oSchemeDetails.TotalAdvanceRemaining);
+                if (this.getView().getModel().getProperty("/schemeType") === "advance") {
+                    const balances = this._remainingAdvances(oSchemeDetails)
+                        .map(entry => {
+                            const documentId = entry.AccountingDocument ? " (Doc " + entry.AccountingDocument + ")" : "";
+                            return (entry.SchemeName || "Advance") + documentId + ": " +
+                                this._formatAmount(entry.AdvanceLeftover);
+                        });
+                    if (balances.length) {
+                        sResult += "  |  Remaining by scheme: " + balances.join(", ");
+                    }
+                }
             }
 
             // if (oSchemeDetails.SelectedSchemes && oSchemeDetails.SchemeCalculations &&
@@ -2306,6 +2330,7 @@ sap.ui.define([
                     quantityinbaseunit: oItem.quantityinbaseunit,
                     actualUom: oItem.actualUom,
                     rate: oItem.rate,
+                    netAmount: this._round2(fRate * fQty),
                     schemeName: oScheme.SchemeName,
                     schemeType: oScheme.SchemeType,
                     discount1: oScheme.Discount1,
@@ -2331,7 +2356,7 @@ sap.ui.define([
                 fTaxable = fNetAfterDisA - oScheme.Discount2Amount;
                 fGST = fTaxable * (fGstPct / 100);
                 fBeforeRoundOff = fTaxable + fGST;
-                fInvoiceTotal = Math.round(fBeforeRoundOff);
+                fInvoiceTotal = roundDecimal(fBeforeRoundOff, 0);
                 fRoundOff = fInvoiceTotal - fBeforeRoundOff;
 
                 oScheme.CustomerPendingAmount = Math.max(0,
@@ -2375,18 +2400,18 @@ sap.ui.define([
 
         _round2(fValue) {
 
-            return Math.round((fValue + Number.EPSILON) * 100) / 100;
+            return roundDecimal(fValue, 2);
 
         },
 
 
 
         _round3(fValue) {
-            return Math.round((fValue + Number.EPSILON) * 1000) / 1000;
+            return roundDecimal(fValue, 3);
         },
 
         _round8(fValue) {
-            return Math.round((fValue + Number.EPSILON) * 100000000) / 100000000;
+            return roundDecimal(fValue, 8);
         },
 
         _parseAmount(sValue) {
@@ -2505,10 +2530,10 @@ sap.ui.define([
             oModel.setProperty("/posting", true);
             BusyIndicator.show(0);
 
-            this._postSchemeBilling(oPayload)
+            return this._postSchemeBilling(oPayload)
                 .then(function (oResult) {
                     BusyIndicator.hide();
-                    this._showSchemeBillingResult(oResult);
+                    return this._showSchemeBillingResult(oResult);
                 }.bind(this))
 
                 .catch(function (oError) {
@@ -2562,17 +2587,9 @@ sap.ui.define([
                 if (bCanClear) {
                     oModel.setProperty("/clearingPayload", this._buildCustomerClearingPayload(oResult));
                     oModel.setProperty("/clearingAvailable", true);
-                    oModel.setProperty("/clearingComplete", false);
+                    return this._clearCustomerAccount();
                 }
-                MessageBox.success(sMessage, {
-                    title: "Billing successful",
-                    actions: bCanClear ? ["Clear Customer Account", "Close"] : ["Close"],
-                    onClose: function (sAction) {
-                        if (sAction === "Clear Customer Account") {
-                            this.onClearCustomerAccount();
-                        }
-                    }.bind(this)
-                });
+                MessageBox.success(sMessage, { title: "Billing successful" });
             } else {
                 MessageBox.warning(sMessage, { title: "Billing status not confirmed" });
             }
@@ -2593,7 +2610,10 @@ sap.ui.define([
             };
         },
 
-        async onClearCustomerAccount() {
+        _remainingAdvances(details) {
+            return (details.SchemeCalculations || []).filter(entry => this._round2(entry.AdvanceLeftover) > 0);
+        },
+        async _clearCustomerAccount() {
             var oModel = this.getView().getModel();
             if (!oModel.getProperty("/clearingAvailable") || oModel.getProperty("/clearing") ||
                 oModel.getProperty("/clearingComplete")) {
@@ -2605,6 +2625,9 @@ sap.ui.define([
                 MessageBox.error("Cannot clear customer account: PBD, customer or selected advance document is missing.");
                 return;
             }
+            const wsp = oModel.getProperty("/schemeType") === "advance";
+            const details = oModel.getProperty("/schemeDetails") || {};
+            const remaining = wsp ? this._remainingAdvances(details) : [];
             oModel.setProperty("/clearing", true);
             BusyIndicator.show(0);
             try {
@@ -2614,6 +2637,29 @@ sap.ui.define([
                     "\n\nBilling Document: " + (oResult.BillingDocument || oPayload.BillingDocument);
                 if (sStatus === "S") {
                     oModel.setProperty("/clearingComplete", true);
+                    if (remaining.length) {
+                        const documentNumber = String(oResult.AdvanceDocument || "").trim();
+                        try {
+                            if (remaining.length !== 1) {
+                                throw new Error("More than one scheme has a remaining balance.");
+                            }
+                            if (!documentNumber || oPayload.Advances.some(item => item.Document === documentNumber)) {
+                                throw new Error("Clearing did not return a new advance document number.");
+                            }
+                            const index = details.SchemeCalculations.indexOf(remaining[0]);
+                            const scheme = details.SelectedSchemes[index];
+                            if (!scheme?.SchemeName ||
+                                scheme.AccountingDocument !== remaining[0].AccountingDocument) {
+                                throw new Error("Could not identify the remaining scheme.");
+                            }
+                            await this._patchSchemeTag(documentNumber, oPayload.Customer, scheme.SchemeName);
+                            sMessage += "\nAdvance " + documentNumber + " tagged to " + scheme.SchemeName;
+                        } catch (error) {
+                            MessageBox.warning(sMessage + "\n\nAdvance " + documentNumber + ": " + error.message,
+                                { title: "Customer account cleared, scheme tagging not confirmed" });
+                            return;
+                        }
+                    }
                     MessageBox.success(sMessage, { title: "Customer account cleared" });
                 } else if (sStatus === "W") {
                     MessageBox.warning(sMessage, { title: "Customer account clearing warning" });
@@ -2643,6 +2689,52 @@ sap.ui.define([
             return await oResponse.json();
         },
 
+        async _patchSchemeTag(documentNumber, customer, schemeName) {
+            const service = this.getOwnerComponent().getManifestEntry("/sap.app/dataSources/deliveryService/uri");
+            const collection = service + "schemeTagging";
+            const quote = value => "'" + encodeURIComponent(String(value).replace(/'/g, "''")) + "'";
+            const lookup = await fetch(collection + "?$filter=AccountingDocument%20eq%20" + quote(documentNumber), {
+                method: "GET",
+                headers: { Accept: "application/json", "X-CSRF-Token": "Fetch" }
+            });
+            if (!lookup.ok) {
+                throw new Error(this._extractErrorMessage(await lookup.text()) || "HTTP " + lookup.status);
+            }
+            const data = await lookup.json();
+            const matches = (data.value || []).filter(row => row.IsActiveEntity === true &&
+                row.AccountingDocument === documentNumber && row.Customer === customer);
+            if (matches.length !== 1 || data["@odata.nextLink"]) {
+                throw new Error("Expected one active advance item for this customer.");
+            }
+            const row = matches[0];
+            if (!row.AccountingDocumentItem || !row.CompanyCode || !row.FiscalYear ||
+                !/^\d{4}-\d{2}-\d{2}$/.test(row.PostingDate)) {
+                throw new Error("SAP returned an incomplete advance item key.");
+            }
+            if (row.SchemeName || row.SchemeType || row.__EntityControl?.Updatable === false) {
+                throw new Error("The advance item is already tagged or cannot be updated.");
+            }
+            const key = "AccountingDocument=" + quote(row.AccountingDocument) +
+                ",AccountingDocumentItem=" + quote(row.AccountingDocumentItem) +
+                ",PostingDate=" + row.PostingDate + ",CompanyCode=" + quote(row.CompanyCode) +
+                ",FiscalYear=" + quote(row.FiscalYear) + ",IsActiveEntity=true";
+            const token = lookup.headers.get("X-CSRF-Token") || await this._fetchCsrfToken(service);
+            if (!token) {
+                throw new Error("SAP did not return a CSRF token.");
+            }
+            const response = await fetch(collection + "(" + key + ")", {
+                method: "PATCH",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRF-Token": token,
+                    "If-Match": row["@odata.etag"] || "*"
+                },
+                body: JSON.stringify({ SchemeName: schemeName })
+            });
+            if (!response.ok) {
+                throw new Error(this._extractErrorMessage(await response.text()) || "HTTP " + response.status);
+            }
+        },
         _buildSchemeBillingPayload() {
             var oModel = this.getView().getModel();
             var aItems = oModel.getProperty("/items") || [];
@@ -2690,11 +2782,11 @@ sap.ui.define([
                     RateAfterDiscount1: oBill.rateAfterDisA,
                     ValueAfterDiscount1: oBill.valueAfterDisA,
                     Discount2Amount: oScheme.SelectedSchemes ? this._round8(oBill.discount2Amount) : this._round2(oBill.valueAfterDisA - oBill.valueAfterDisB),
-                    RateAfterDiscount2: fQty ? Math.round((oBill.valueAfterDisB / fQty + Number.EPSILON) * 1000) / 1000 : 0,
+                    RateAfterDiscount2: fQty ? this._round3(oBill.valueAfterDisB / fQty) : 0,
                     ValueAfterDiscount2: oBill.valueAfterDisB,
                     GSTPercent: oBill.gstRate,
                     GSTAmount: oBill.gstValue,
-                    FinalRate: fQty ? Math.round((oBill.total / fQty + Number.EPSILON) * 1000) / 1000 : 0,
+                    FinalRate: fQty ? this._round3(oBill.total / fQty) : 0,
                     FinalAmount: oBill.total
                 };
             }.bind(this));
@@ -2754,7 +2846,7 @@ sap.ui.define([
                                 throw new Error("Invalid numeric value for " + sPath + "/" + sField);
                             }
                             // Fixed scales come from metadata; variable scales retain their precision.
-                            vValue = typeof iScale === "number" ? Number(fValue.toFixed(iScale)) : fValue;
+                            vValue = typeof iScale === "number" ? roundDecimal(fValue, iScale) : fValue;
                         }
                         oPrepared[sField] = vValue;
                         return Promise.resolve();
