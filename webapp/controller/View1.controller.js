@@ -2651,7 +2651,8 @@ sap.ui.define([
                 if (sStatus === "S") {
                     oModel.setProperty("/clearingComplete", true);
                     if (remaining.length) {
-                        const documentNumber = String(oResult.AdvanceDocument || "").trim();
+                        const documentNumber = String(oResult.BalanceDocument || "").trim() ||
+                            String(oResult.AdvanceDocument || "").trim();
                         try {
                             if (remaining.length !== 1) {
                                 throw new Error("More than one scheme has a remaining balance.");

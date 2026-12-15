@@ -56,6 +56,21 @@ test('successful WSP clearing tags the new advance using the remaining scheme an
     assert.deepEqual(JSON.parse(calls[1].body), {SchemeName: 'Remaining'});
     assert.equal(messages[0].kind, 'success');
 });
+test('WSP clearing tags the BalanceDocument returned for a residual', async () => {
+    const response = {Status: 'S', BillingDocument: 'PBD0000118', Customer: '0050001598',
+        ResidualAmount: 9048, BalanceDocument: '2200000018', ClearingDocument: '5500000004'};
+    const {controller, state, calls, messages} = setupTagging([{...activeItem,
+        Customer: response.Customer, AccountingDocument: response.BalanceDocument, CompanyCode: '2000'}]);
+    state['/clearingPayload'] = {...payload, Customer: response.Customer, BillingDocument: response.BillingDocument};
+    state['/schemeDetails'].SchemeCalculations[1].AdvanceLeftover = response.ResidualAmount;
+    controller._postCustomerClearing = async () => response;
+    await controller._clearCustomerAccount();
+    assert.match(decodeURIComponent(calls[0].url), /AccountingDocument eq '2200000018'/);
+    assert.equal(calls[1].method, 'PATCH');
+    assert.match(calls[1].url, /AccountingDocument='2200000018'/);
+    assert.deepEqual(JSON.parse(calls[1].body), {SchemeName: 'Remaining'});
+    assert.equal(messages[0].kind, 'success');
+});
 test('ambiguous or missing targets warn without repeating the clearing', async () => {
     for (const rows of [[], [activeItem, activeItem], [{...activeItem, Customer: 'other'}]]) {
         const {controller, calls, state, messages} = setupTagging(rows);
