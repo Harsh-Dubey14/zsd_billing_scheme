@@ -2613,6 +2613,12 @@ sap.ui.define([
         _remainingAdvances(details) {
             return (details.SchemeCalculations || []).filter(entry => this._round2(entry.AdvanceLeftover) > 0);
         },
+        onRetryClearing() {
+            const model = this.getView().getModel();
+            if (model.getProperty("/postingComplete") && !model.getProperty("/posting")) {
+                return this._clearCustomerAccount();
+            }
+        },
         async _clearCustomerAccount() {
             var oModel = this.getView().getModel();
             if (!oModel.getProperty("/clearingAvailable") || oModel.getProperty("/clearing") ||
@@ -2662,12 +2668,15 @@ sap.ui.define([
                     }
                     MessageBox.success(sMessage, { title: "Customer account cleared" });
                 } else if (sStatus === "W") {
-                    MessageBox.warning(sMessage, { title: "Customer account clearing warning" });
+                    MessageBox.warning(sMessage + "\nCheck the account in SAP before using Retry Clearing.",
+                        { title: "Customer account clearing warning" });
                 } else {
-                    MessageBox.error(sMessage, { title: "Customer account clearing failed" });
+                    MessageBox.error(sMessage + "\nUse Retry Clearing to try again without reposting the bill.",
+                        { title: "Customer account clearing failed" });
                 }
             } catch (oError) {
-                MessageBox.error("Could not clear customer account: " + oError.message);
+                MessageBox.error("Could not confirm clearing for billing document " + oPayload.BillingDocument +
+                    ": " + oError.message + "\nCheck the account in SAP before using Retry Clearing.");
             } finally {
                 BusyIndicator.hide();
                 oModel.setProperty("/clearing", false);

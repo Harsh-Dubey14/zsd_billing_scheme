@@ -119,6 +119,27 @@ test('clearing displays S, W and error responses with billing document; success 
         }
     }
 });
+test('manual retry reuses the failed automatic clearing request and stops after success', async () => {
+    for (const failure of ['E', 'W', 'network']) {
+        const {controller, state} = setup({'/schemeType': 'advance', '/billingTotal': 35935,
+            '/schemeDetails': {SelectedSchemes: [{AccountingDocument: '2200000145', AdvAmount: 20000}]}});
+        const requests = [];
+        controller._postCustomerClearing = async body => {
+            requests.push(body);
+            if (requests.length > 1) return {Status: 'S'};
+            if (failure === 'network') throw Error('Timeout');
+            return {Status: failure};
+        };
+        await controller._showSchemeBillingResult({ProcessStatus: 'JOB_SCHEDULED',
+            PreliminaryBillingDocument: payload.BillingDocument});
+        assert.equal(requests.length, 1);
+        await controller.onRetryClearing();
+        await controller.onRetryClearing();
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1], requests[0]);
+        assert.equal(state['/clearingComplete'], true);
+    }
+});
 test('missing PBD blocks clearing and network failures release the clearing guard', async () => {
     const {controller, messages, state} = setup({'/clearingAvailable': true,
         '/clearingPayload': {...payload, BillingDocument: ''}});

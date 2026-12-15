@@ -737,6 +737,14 @@
                 />
 
                 <Button
+                    text="Retry Clearing"
+                    icon="sap-icon://refresh"
+                    press=".onRetryClearing"
+                    visible="{= ${/clearingAvailable} &amp;&amp; !${/clearingComplete} &amp;&amp; !${/posting} }"
+                    enabled="{= !${/clearing} }"
+                />
+
+                <Button
                     text="New"
                     icon="sap-icon://add"
                     type="Emphasized"
