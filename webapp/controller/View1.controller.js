@@ -16,12 +16,13 @@ sap.ui.define([
     "sap/m/Text",
     "sap/m/Column",
     "sap/m/ColumnListItem",
-    "sap/m/Table"
+    "sap/m/Table",
+    "sap/m/BusyDialog"
 ], (Controller, Fragment, BusyIndicator, 
     JSONModel, Filter, FilterOperator, Token,
     MessageToast, MessageBox, GroupHeaderListItem,
     TableColumn, Label, Text, MobileColumn, ColumnListItem,
-    MobileTable) => {
+    MobileTable, BusyDialog) => {
     "use strict";
     // Intl rounds decimal ties away from zero, matching the amount display.
     const roundingFormats = new Map();
@@ -2594,7 +2595,7 @@ sap.ui.define([
                 if (bCanClear) {
                     oModel.setProperty("/clearingPayload", this._buildCustomerClearingPayload(oResult));
                     oModel.setProperty("/clearingAvailable", true);
-                    return this._clearCustomerAccount();
+                    return this._clearCustomerAccount(true);
                 }
                 MessageBox.success(sMessage, { title: "Billing successful" });
             } else {
@@ -2626,7 +2627,7 @@ sap.ui.define([
                 return this._clearCustomerAccount();
             }
         },
-        async _clearCustomerAccount() {
+        async _clearCustomerAccount(waitForBilling = false) {
             var oModel = this.getView().getModel();
             if (!oModel.getProperty("/clearingAvailable") || oModel.getProperty("/clearing") ||
                 oModel.getProperty("/clearingComplete")) {
@@ -2641,9 +2642,19 @@ sap.ui.define([
             const wsp = oModel.getProperty("/schemeType") === "advance";
             const details = oModel.getProperty("/schemeDetails") || {};
             const remaining = wsp ? this._remainingAdvances(details) : [];
+            const progress = new BusyDialog({ title: "Billing progress" });
+            progress.attachClose(() => progress.destroy());
+            const clearingText = "Clearing the customer account for " + oPayload.BillingDocument + "…";
             oModel.setProperty("/clearing", true);
-            BusyIndicator.show(0);
             try {
+                progress.setText(waitForBilling ?
+                    "PBD generated (" + oPayload.BillingDocument + "). Job scheduled. " +
+                    "Waiting 5 seconds for the billing document before clearing…" : clearingText);
+                progress.open();
+                if (waitForBilling) {
+                    await new Promise(resolve => setTimeout(resolve, 5000));
+                    progress.setText(clearingText);
+                }
                 var oResult = await this._postCustomerClearing(oPayload);
                 var sStatus = String(oResult.Status || "").trim().toUpperCase();
                 var sMessage = (oResult.Message || "No message returned.") +
@@ -2666,6 +2677,8 @@ sap.ui.define([
                                 scheme.AccountingDocument !== remaining[0].AccountingDocument) {
                                 throw new Error("Could not identify the remaining scheme.");
                             }
+                            progress.setText("Clearing successful. Tagging advance " + documentNumber +
+                                " to scheme " + scheme.SchemeName + "…");
                             await this._patchSchemeTag(documentNumber, oPayload.Customer, scheme.SchemeName);
                             sMessage += "\nAdvance " + documentNumber + " tagged to " + scheme.SchemeName;
                         } catch (error) {
@@ -2686,7 +2699,7 @@ sap.ui.define([
                 MessageBox.error("Could not confirm clearing for billing document " + oPayload.BillingDocument +
                     ": " + oError.message + "\nCheck the account in SAP before using Retry Clearing.");
             } finally {
-                BusyIndicator.hide();
+                progress.close();
                 oModel.setProperty("/clearing", false);
             }
         },

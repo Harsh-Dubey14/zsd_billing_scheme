@@ -6,19 +6,28 @@ function setup(state = {}, environment = {}) {
     let controller;
     const messages = [];
     const busy = [];
+    const stages = [];
+    class BusyDialog {
+        attachClose(handler) { this.onClose = handler; }
+        setText(text) { stages.push(text); }
+        open() { busy.push(['open']); }
+        close() { busy.push(['close']); this.onClose(); }
+        destroy() { busy.push(['destroy']); }
+    }
     const busyIndicator = {show: delay => busy.push(["show", delay]), hide: () => busy.push(["hide"])};
     const box = Object.fromEntries(['success', 'warning', 'error'].map(kind => [kind,
         (message, options) => messages.push({kind, message, options})]));
     vm.runInNewContext(fs.readFileSync('webapp/controller/View1.controller.js', 'utf8'), {
-        ...environment,
+        setTimeout: callback => callback(), ...environment,
         sap: {ui: {define(deps, factory) {
-            controller = factory({extend: (name, methods) => methods}, null, busyIndicator, null, null, null, null, null, box);
+            controller = factory({extend: (name, methods) => methods}, null, busyIndicator, null, null, null, null, null, box,
+                ...Array(7).fill(null), BusyDialog);
         }}}
     });
     controller.getView = () => ({getModel: () => ({getProperty: key => state[key],
         setProperty: (key, value) => {state[key] = value;}})});
     controller._getSelectedCustomerId = () => '50001532';
-    return {controller, messages, state, busy};
+    return {controller, messages, state, busy, stages};
 }
 const payload = {BillingDocument: '0090000401', Customer: '50001532', InvoiceAmount: 35935,
     Advances: [{Document: '2200000145', Amount: 20000}]};
@@ -59,7 +68,7 @@ test('successful WSP clearing tags the new advance using the remaining scheme an
 test('WSP clearing tags the BalanceDocument returned for a residual', async () => {
     const response = {Status: 'S', BillingDocument: 'PBD0000118', Customer: '0050001598',
         ResidualAmount: 9048, BalanceDocument: '2200000018', ClearingDocument: '5500000004'};
-    const {controller, state, calls, messages} = setupTagging([{...activeItem,
+    const {controller, state, calls, messages, stages} = setupTagging([{...activeItem,
         Customer: response.Customer, AccountingDocument: response.BalanceDocument, CompanyCode: '2000'}]);
     state['/clearingPayload'] = {...payload, Customer: response.Customer, BillingDocument: response.BillingDocument};
     state['/schemeDetails'].SchemeCalculations[1].AdvanceLeftover = response.ResidualAmount;
@@ -68,6 +77,7 @@ test('WSP clearing tags the BalanceDocument returned for a residual', async () =
     assert.match(decodeURIComponent(calls[0].url), /AccountingDocument eq '2200000018'/);
     assert.equal(calls[1].method, 'PATCH');
     assert.match(calls[1].url, /AccountingDocument='2200000018'/);
+    assert.match(stages.at(-1), /Tagging advance 2200000018 to scheme Remaining/);
     assert.deepEqual(JSON.parse(calls[1].body), {SchemeName: 'Remaining'});
     assert.equal(messages[0].kind, 'success');
 });
@@ -181,6 +191,25 @@ test('clearing sends only POST with the exact payload to custom HTTP endpoint', 
     assert.deepEqual(JSON.parse(calls[0].options.body), payload);
 });
 
+test('scheduled billing waits five seconds with progress and blocks retries during the wait', async () => {
+    let resume, delay, requests = 0;
+    const {controller, stages, busy} = setup({'/schemeType': 'advance', '/billingTotal': 35935,
+        '/schemeDetails': {SelectedSchemes: [{AccountingDocument: '2200000145', AdvAmount: 20000}]}},
+        {setTimeout(callback, ms) { resume = callback; delay = ms; }});
+    controller._postCustomerClearing = async () => { requests++; return {Status: 'S'}; };
+    const pending = controller._showSchemeBillingResult({ProcessStatus: 'JOB_SCHEDULED',
+        PreliminaryBillingDocument: 'PBD0000118'});
+    assert.equal(delay, 5000);
+    assert.match(stages[0], /PBD generated .*PBD0000118.*Job scheduled/);
+    assert.deepEqual(busy, [['open']]);
+    await controller.onRetryClearing();
+    assert.equal(requests, 0);
+    resume();
+    await pending;
+    assert.equal(requests, 1);
+    assert.match(stages[1], /Clearing the customer account/);
+    assert.deepEqual(busy, [['open'], ['close'], ['destroy']]);
+});
 test('clearing shows an immediate loader until the request settles and ignores concurrent requests', async () => {
     for (const fails of [false, true]) {
         const {controller, state, busy} = setup({'/clearingAvailable': true, '/clearingPayload': payload});
@@ -193,13 +222,13 @@ test('clearing shows an immediate loader until the request settles and ignores c
             });
         };
         const pending = controller._clearCustomerAccount();
-        assert.deepEqual(busy, [['show', 0]]);
+        assert.deepEqual(busy, [['open']]);
         assert.equal(state['/clearing'], true);
         await controller._clearCustomerAccount();
         assert.equal(calls, 1);
         settle();
         await pending;
-        assert.deepEqual(busy, [['show', 0], ['hide']]);
+        assert.deepEqual(busy, [['open'], ['close'], ['destroy']]);
         assert.equal(state['/clearing'], false);
     }
 });
