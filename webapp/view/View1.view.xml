@@ -83,10 +83,12 @@
                             </layoutData>
                             <Label text="Customer" labelFor="customerInput" class="zbsFieldLabel" />
                             <Input id="customerInput" width="100%"
+                                enabled="{= !${/postingComplete} }"
                                 placeholder="Select customer" showValueHelp="true" valueHelpOnly="true"
                                 value="{/selectedCustomer}" valueHelpRequest=".onCustomerValueHelpRequest" />
                             <Text text="{/selectedCustomerName}" wrapping="true" class="sapUiTinyMarginTop" />
                             <Button text="Clear Customer" type="Transparent"
+                                enabled="{= !${/postingComplete} }"
                                 visible="{= !!${/selectedCustomer} }" press=".onClearCustomer" />
                         </VBox>
                         <!-- DELIVERY NUMBER -->
@@ -104,6 +106,7 @@
 
                             <MultiInput
                                 id="deliveryInput"
+                                enabled="{= !${/postingComplete} }"
                                 width="100%"
                                 placeholder="Enter delivery number and press Enter"
                                 showValueHelp="true"
@@ -128,6 +131,7 @@
 
                             <Select
                                 id="schemeTypeSelect"
+                                enabled="{= !${/postingComplete} }"
                                 width="100%"
                                 selectedKey="{/schemeType}"
                                 change=".onSchemeTypeChange"
@@ -167,7 +171,7 @@
                                 showValueHelp="true"
                                 valueHelpRequest=".onSchemeValueHelpRequest"
                                 valueHelpOnly="true"
-                                enabled="{= !!${/schemeType} }"
+                                enabled="{= !!${/schemeType} &amp;&amp; !${/postingComplete} }"
                                 tooltip="{/schemeSelectedText}"
                                 placeholder="Select scheme"
                                 value="{/schemeSelectedText}"
@@ -182,7 +186,7 @@
                                 icon="sap-icon://refresh"
                                 type="Emphasized"
                                 press=".onFetchItems"
-                                enabled="{/hasDeliveryNumbers}"
+                                enabled="{= ${/hasDeliveryNumbers} &amp;&amp; !${/postingComplete} }"
                                 class="zbsFetchButton"
                             />
                         </HBox>
