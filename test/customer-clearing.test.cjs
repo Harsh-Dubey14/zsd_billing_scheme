@@ -191,7 +191,7 @@ test('clearing sends only POST with the exact payload to custom HTTP endpoint', 
     assert.deepEqual(JSON.parse(calls[0].options.body), payload);
 });
 
-test('scheduled billing waits five seconds with progress and blocks retries during the wait', async () => {
+test('scheduled billing waits eight seconds with progress and blocks retries during the wait', async () => {
     let resume, delay, requests = 0;
     const {controller, stages, busy} = setup({'/schemeType': 'advance', '/billingTotal': 35935,
         '/schemeDetails': {SelectedSchemes: [{AccountingDocument: '2200000145', AdvAmount: 20000}]}},
@@ -199,8 +199,8 @@ test('scheduled billing waits five seconds with progress and blocks retries duri
     controller._postCustomerClearing = async () => { requests++; return {Status: 'S'}; };
     const pending = controller._showSchemeBillingResult({ProcessStatus: 'JOB_SCHEDULED',
         PreliminaryBillingDocument: 'PBD0000118'});
-    assert.equal(delay, 5000);
-    assert.match(stages[0], /PBD generated .*PBD0000118.*Job scheduled/);
+    assert.equal(delay, 8000);
+    assert.match(stages[0], /PBD generated .*PBD0000118.*Job scheduled.*Waiting 8 seconds/);
     assert.deepEqual(busy, [['open']]);
     await controller.onRetryClearing();
     assert.equal(requests, 0);

@@ -2649,10 +2649,10 @@ sap.ui.define([
             try {
                 progress.setText(waitForBilling ?
                     "PBD generated (" + oPayload.BillingDocument + "). Job scheduled. " +
-                    "Waiting 5 seconds for the billing document before clearing…" : clearingText);
+                    "Waiting 8 seconds for the billing document before clearing…" : clearingText);
                 progress.open();
                 if (waitForBilling) {
-                    await new Promise(resolve => setTimeout(resolve, 5000));
+                    await new Promise(resolve => setTimeout(resolve, 8000));
                     progress.setText(clearingText);
                 }
                 var oResult = await this._postCustomerClearing(oPayload);
