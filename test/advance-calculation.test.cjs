@@ -389,3 +389,20 @@ test("processing, scheduled and skipped responses count as success unless a step
         assert.equal(state["/postingComplete"], false);
     }
 });
+
+test("rounded invoice determines FIFO usage, residuals and pending amount", () => {
+    for (const [rate, amounts, used, remaining, pending] of [
+        [31285.49, [800000], 31285, [768715], 0],
+        [125.50, [100.25, 100], 126, [0, 74.25], 0],
+        [100.75, [100.75], 100.75, [0], 0.25]
+    ]) {
+        const { controller, state } = setup([{ rate, quantityinbaseunit: 1, gstRate: 0 }],
+            amounts.map(AdvAmount => ({ AdvAmount, Discount2: "0%" })));
+        state.schemeType = "advance";
+        controller._rebuildBillingItems();
+        assert.equal(state.advanceUsed, used);
+        assert.equal(state.advanceRemaining, remaining.reduce((a, b) => a + b));
+        assert.equal(state.customerPendingAmount, pending);
+        assert.deepEqual(Array.from(state.schemeDetails.SchemeCalculations, row => row.AdvanceLeftover), remaining);
+    }
+});

@@ -2279,15 +2279,11 @@ sap.ui.define([
                 oFifo = this._calculateAdvanceDiscount2(oScheme.SelectedSchemes, fNetAfterDisA, fGstPct);
                 oScheme.Discount2Amount = oFifo.Discount2Amount;
                 oScheme.SchemeCalculations = oFifo.SchemeCalculations;
-                oScheme.TotalAdvanceUsed = oFifo.TotalAdvanceUsed;
-                oScheme.TotalAdvanceRemaining = oFifo.TotalAdvanceRemaining;
                 oScheme.ExcelCustomerAdvanceBalance = oFifo.ExcelCustomerAdvanceBalance;
                 oScheme.GrossBalanceRemaining = oFifo.GrossBalanceRemaining;
                 oScheme.GrossDiscount2Amount = oFifo.GrossDiscount2Amount;
                 oScheme.TotalAdvancePrincipal = oFifo.TotalAdvancePrincipal;
                 oModel.setProperty("/schemeDetails", oScheme);
-                oModel.setProperty("/advanceUsed", oFifo.TotalAdvanceUsed);
-                oModel.setProperty("/advanceRemaining", oFifo.TotalAdvanceRemaining);
                 oModel.setProperty("/excelAdvanceBalance", oFifo.ExcelCustomerAdvanceBalance);
                 oModel.setProperty("/fifoGrossOpening", oFifo.GrossOpening);
                 oModel.setProperty("/fifoGrossRemaining", oFifo.GrossBalanceRemaining);
@@ -2359,8 +2355,19 @@ sap.ui.define([
                 fInvoiceTotal = roundDecimal(fBeforeRoundOff, 0);
                 fRoundOff = fInvoiceTotal - fBeforeRoundOff;
 
-                oScheme.CustomerPendingAmount = Math.max(0,
-                    this._round2(fInvoiceTotal - oFifo.TotalAdvanceUsed));
+                // Settle the rounded invoice in FIFO order, keeping fractional
+                // document balances intact and leaving the discount basis unchanged.
+                var fPending = Math.max(0, fInvoiceTotal);
+                oScheme.SchemeCalculations.forEach(entry => {
+                    entry.AdvanceUsed = Math.min(this._round2(entry.AdvanceAmount), fPending);
+                    entry.AdvanceLeftover = this._round2(entry.AdvanceAmount - entry.AdvanceUsed);
+                    fPending = this._round2(fPending - entry.AdvanceUsed);
+                });
+                oScheme.TotalAdvanceUsed = this._round2(Math.max(0, fInvoiceTotal) - fPending);
+                oScheme.TotalAdvanceRemaining = this._round2(oScheme.TotalAdvancePrincipal - oScheme.TotalAdvanceUsed);
+                oModel.setProperty("/advanceUsed", oScheme.TotalAdvanceUsed);
+                oModel.setProperty("/advanceRemaining", oScheme.TotalAdvanceRemaining);
+                oScheme.CustomerPendingAmount = fPending;
                 oModel.setProperty("/customerPendingAmount", oScheme.CustomerPendingAmount);
                 oModel.setProperty("/schemeDetails", oScheme);
                 oModel.setProperty("/schemeSummaryText", this._formatSchemeSummary(oScheme));
